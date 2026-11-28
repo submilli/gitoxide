@@ -2,7 +2,7 @@ lints.workspace = true
 
 [package]
 name = "submilli-gix-transport"
-version = "0.3.0"
+version = "0.3.1"
 repository = "https://github.com/submilli/gitoxide"
 license = "MIT OR Apache-2.0"
 description = "Submilli fork of gix-transport (based on gitoxide 0.63.0)"

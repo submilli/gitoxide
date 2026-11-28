@@ -245,7 +245,7 @@ gitoxide-core-async-client = ["gitoxide-core/async-client", "futures-lite"]
 
 [dependencies]
 gitoxide-core = { version = "^0.65.0", path = "gitoxide-core" }
-gix = { package = "submilli-gix", version = "=0.3.0", path = "gix", default-features = false, features = [
+gix = { package = "submilli-gix", version = "=0.3.1", path = "gix", default-features = false, features = [
     "unstable",
     "error-print-location",
 ] }

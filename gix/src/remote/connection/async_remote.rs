@@ -1009,7 +1009,8 @@ async fn consume_pack_stream(
         }
     };
 
-    let (pump_res, writer_res) = futures_join(pump_fut, writer_fut).await;
+    let (pump_res, writer_res) =
+        poll_with_interrupt(futures_join(pump_fut, writer_fut), should_interrupt, &worker_interrupt).await;
     match writer_res {
         Ok(bundle) => {
             pump_res?;
