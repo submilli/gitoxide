@@ -85,6 +85,7 @@ impl FormatVersion {
     }
 }
 
+mod async_io;
 #[cfg(any(feature = "attributes", feature = "excludes"))]
 pub mod attributes;
 ///

@@ -297,6 +297,26 @@ fn add_shallow_args(
     Ok((shallow_commits, shallow_lock))
 }
 
+#[crate::bisync::only_async]
+fn setup_remote_progress<'a>(
+    progress: &mut dyn gix_utils::progress::DynNestedProgress,
+    reader: &mut Box<dyn ExtendedBufRead<'a> + Unpin + Send + 'a>,
+    should_interrupt: &'a AtomicBool,
+) {
+    reader.set_progress_handler(Some(Box::new({
+        let mut remote_progress = progress.add_child_with_id("remote".to_string(), ProgressId::RemoteProgress.into());
+        move |is_err: bool, data: &[u8]| {
+            crate::RemoteProgress::translate_to_progress(is_err, data, &mut remote_progress);
+            if should_interrupt.load(Ordering::Relaxed) {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        }
+    }) as HandleProgress<'a>));
+}
+
+#[crate::bisync::only_sync]
 fn setup_remote_progress<'a>(
     progress: &mut dyn gix_utils::progress::DynNestedProgress,
     reader: &mut Box<dyn ExtendedBufRead<'a> + Unpin + 'a>,
@@ -313,4 +333,202 @@ fn setup_remote_progress<'a>(
             }
         }
     }) as HandleProgress<'a>));
+}
+
+/// Options for [`fetch_async()`] that keep all filesystem I/O outside the async protocol loop.
+#[cfg(all(feature = "async-client", not(feature = "blocking-client")))]
+#[derive(Debug, Clone)]
+pub struct AsyncOptions<'a> {
+    /// Previously loaded shallow boundary commits, if the repository is shallow.
+    pub shallow_commits: Option<&'a nonempty::NonEmpty<gix_hash::ObjectId>>,
+    /// How to deal with shallow repositories during negotiation.
+    pub shallow: &'a Shallow,
+    /// Describe how to handle tags when fetching.
+    pub tags: Tags,
+    /// If `true`, reject a remote that sends shallow updates when the local repository was not shallow.
+    pub reject_shallow_remote: bool,
+}
+
+/// Fully asynchronous fetch protocol execution without blocking the executor.
+///
+/// Unlike [`fetch()`], this version:
+/// * awaits [`crate::fetch::AsyncNegotiate`] so negotiation graph work can be offloaded to a blocking pool,
+/// * passes the raw async pack reader to `consume_pack` rather than wrapping it in `futures_lite::io::BlockOn`,
+/// * performs no local filesystem I/O (shallow boundaries are passed in via [`AsyncOptions`] and returned
+///   in [`Outcome::last_response`]).
+#[cfg(all(feature = "async-client", not(feature = "blocking-client")))]
+pub async fn fetch_async<P, T, N, C>(
+    negotiate: &mut N,
+    consume_pack: C,
+    mut progress: P,
+    should_interrupt: &AtomicBool,
+    Context {
+        handshake,
+        transport,
+        user_agent,
+        trace_packetlines,
+    }: Context<'_, T>,
+    AsyncOptions {
+        shallow_commits,
+        shallow,
+        tags,
+        reject_shallow_remote,
+    }: AsyncOptions<'_>,
+) -> Result<Option<Outcome>>
+where
+    P: gix_utils::progress::NestedProgress + Send,
+    P::SubProgress: 'static,
+    T: Transport,
+    N: crate::fetch::AsyncNegotiate,
+    C: for<'r> FnOnce(
+            &'r mut (dyn crate::futures_io::AsyncBufRead + Unpin + Send),
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'r>>
+        + Send,
+{
+    let _span = gix_trace::coarse!("gix_protocol::fetch_async()");
+    let v1_shallow_updates = handshake.v1_shallow_updates.take();
+    let protocol_version = handshake.server_protocol_version;
+
+    let fetch = crate::Command::Fetch;
+    let fetch_features = {
+        let mut f = fetch.default_features(protocol_version, &handshake.capabilities);
+        f.push(user_agent);
+        f
+    };
+
+    crate::fetch::Response::check_required_features(protocol_version, &fetch_features)?;
+    let sideband_all = fetch_features.iter().any(|(n, _)| *n == "sideband-all");
+    let no_done = fetch_features.iter().any(|(n, _)| *n == "no-done");
+    let mut arguments = Arguments::new(protocol_version, fetch_features, trace_packetlines);
+    if matches!(tags, Tags::Included) {
+        if !arguments.can_use_include_tag() {
+            bail!(gix_error::unsupported(
+                "Server lack feature \"include-tag\": To make this work we would have to implement another pass to fetch attached tags separately"
+            ));
+        }
+        arguments.use_include_tag();
+    }
+
+    let expect_shallow_change = *shallow != Shallow::NoChange;
+    if (shallow_commits.is_some() || expect_shallow_change) && !arguments.can_use_shallow() {
+        bail!(validation(
+            "Server lack feature \"shallow\": shallow clones need server support to remain shallow, otherwise bigger than expected packs are sent effectively unshallowing the repository"
+        ));
+    }
+    if let Some(commits) = shallow_commits {
+        for commit in commits.iter() {
+            arguments.shallow(commit);
+        }
+    }
+    match shallow {
+        Shallow::NoChange => {}
+        Shallow::DepthAtRemote(commits) => arguments.deepen(commits.get() as usize),
+        Shallow::Deepen(commits) => {
+            arguments.deepen(*commits as usize);
+            arguments.deepen_relative();
+        }
+        Shallow::Since { cutoff } => {
+            arguments.deepen_since(cutoff.seconds);
+        }
+        Shallow::Exclude {
+            remote_refs,
+            since_cutoff,
+        } => {
+            if let Some(cutoff) = since_cutoff {
+                arguments.deepen_since(cutoff.seconds);
+            }
+            for ref_ in remote_refs {
+                arguments.deepen_not(ref_.as_ref().as_bstr());
+            }
+        }
+    }
+
+    let action = negotiate
+        .mark_complete_and_common_ref()
+        .await
+        .or_raise(|| message("Failed to prepare fetch negotiation"))?;
+    let mut previous_response = None::<crate::fetch::Response>;
+    match &action {
+        negotiate::Action::NoChange | negotiate::Action::SkipToRefUpdate => Ok(None),
+        negotiate::Action::MustNegotiate {
+            remote_ref_target_known,
+        } => {
+            if !negotiate
+                .add_wants(&mut arguments, remote_ref_target_known)
+                .await
+                .or_raise(|| message("Failed to prepare fetch wants"))?
+            {
+                return Ok(None);
+            }
+            let mut rounds = Vec::new();
+            let is_stateless = arguments.is_stateless(!transport.connection_persists_across_multiple_requests());
+            let mut state = negotiate::one_round::State::new(is_stateless);
+            let mut reader = 'negotiation: loop {
+                progress.step();
+                progress.set_name(format!("negotiate (round {})", rounds.len() + 1));
+                if should_interrupt.load(Ordering::Relaxed) {
+                    bail!(
+                        "We were unable to figure out what objects the server should send after {} round(s)"
+                            .cancelled(),
+                        rounds.len()
+                    );
+                }
+
+                let (round, is_done) = negotiate
+                    .one_round(&mut state, &mut arguments, previous_response.as_ref())
+                    .await
+                    .or_raise(|| message("Failed to negotiate objects with the server"))?;
+                rounds.push(round);
+                let mut reader = arguments
+                    .send(transport, is_done)
+                    .await
+                    .or_raise(|| message("Failed to send fetch arguments"))?;
+                if sideband_all {
+                    setup_remote_progress(&mut progress, &mut reader, should_interrupt);
+                }
+                let response = crate::fetch::Response::from_line_reader(
+                    protocol_version,
+                    &mut reader,
+                    is_done || no_done,
+                    !is_done,
+                )
+                .await
+                .or_raise(|| message("Could not decode server reply"))?;
+                let has_pack = response.has_pack();
+                previous_response = Some(response);
+                if has_pack {
+                    progress.step();
+                    progress.set_name("receiving pack".into());
+                    if !sideband_all {
+                        setup_remote_progress(&mut progress, &mut reader, should_interrupt);
+                    }
+                    break 'negotiation reader;
+                }
+            };
+
+            let mut previous_response = previous_response.expect("knowledge of a pack means a response was received");
+            previous_response.append_v1_shallow_updates(v1_shallow_updates);
+            if !previous_response.shallow_updates().is_empty() && !expect_shallow_change && reject_shallow_remote {
+                bail!(validation(
+                    "Receiving objects from shallow remotes is prohibited due to the value of `clone.rejectShallow`"
+                ));
+            }
+
+            let may_read_to_end = consume_pack(&mut reader)
+                .await
+                .or_raise(|| message("Failed to consume the pack sent by the remote"))?;
+
+            if may_read_to_end && reader.stopped_at().is_none() {
+                read_remaining(&mut reader)
+                    .await
+                    .or_raise(|| message("Failed to read remaining bytes in stream"))?;
+            }
+            drop(reader);
+
+            Ok(Some(Outcome {
+                last_response: previous_response,
+                negotiate: NegotiateOutcome { action, rounds },
+            }))
+        }
+    }
 }

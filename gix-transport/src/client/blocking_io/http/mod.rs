@@ -628,7 +628,7 @@ pub fn connect<H: Http + Default>(url: gix_url::Url, desired_version: Protocol, 
 }
 
 ///
-pub mod redirect;
+pub use crate::client::http_redirect as redirect;
 
 #[cfg(test)]
 mod tests {

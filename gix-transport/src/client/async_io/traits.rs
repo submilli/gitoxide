@@ -19,7 +19,7 @@ pub struct SetServiceResponse<'a> {
     /// The capabilities parsed from the server response.
     pub capabilities: Capabilities,
     /// In protocol version one, this is set to a list of refs and their peeled counterparts.
-    pub refs: Option<Box<dyn ReadlineBufRead + Unpin + 'a>>,
+    pub refs: Option<Box<dyn ReadlineBufRead + Unpin + Send + 'a>>,
 }
 
 /// All methods provided here must be called in the correct order according to the [communication protocol][Protocol]
@@ -27,8 +27,8 @@ pub struct SetServiceResponse<'a> {
 /// It does, however, know just enough to be able to provide a higher-level interface than would otherwise be possible.
 /// Thus the consumer of this trait will not have to deal with packet lines at all.
 /// **Note that**  whenever a `Read` trait or `Write` trait is produced, it must be exhausted.
-#[async_trait(?Send)]
-pub trait Transport: TransportWithoutIO {
+#[async_trait]
+pub trait Transport: TransportWithoutIO + Send {
     /// Initiate connection to the given service and send the given `extra_parameters` along with it.
     ///
     /// `extra_parameters` are interpreted as `key=value` pairs if the second parameter is `Some` or as `key`
@@ -60,7 +60,7 @@ pub trait Transport: TransportWithoutIO {
 }
 
 // Would be nice if the box implementation could auto-forward to all implemented traits.
-#[async_trait(?Send)]
+#[async_trait]
 impl<T: Transport + ?Sized> Transport for Box<T> {
     async fn handshake<'a>(
         &mut self,
@@ -81,7 +81,7 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
 }
 
 // Would be nice if the box implementation could auto-forward to all implemented traits.
-#[async_trait(?Send)]
+#[async_trait]
 impl<T: Transport + ?Sized> Transport for &mut T {
     async fn handshake<'a>(
         &mut self,
@@ -102,40 +102,37 @@ impl<T: Transport + ?Sized> Transport for &mut T {
 }
 
 /// An extension trait to add more methods to everything implementing [`Transport`].
-#[async_trait(?Send)]
+#[async_trait]
 pub trait TransportV2Ext {
     /// Invoke a protocol V2 style `command` with given `capabilities` and optional command specific `arguments`.
     /// The `capabilities` were communicated during the handshake.
-    /// If `trace` is `true`, then all packetlines written and received will be traced using facilities provided by the `gix_trace` crate.
+    /// If `trace` is `true`, then all packetlines received or sent will be traced using facilities provided by the `gix_trace` crate.
     ///
     /// _Note:_ panics if [handshake][Transport::handshake()] wasn't performed beforehand.
     async fn invoke<'a>(
         &mut self,
         command: &str,
-        capabilities: impl Iterator<Item = (&'a str, Option<impl AsRef<str>>)> + 'a,
-        arguments: Option<impl Iterator<Item = bstr::BString> + 'a>,
+        capabilities: impl Iterator<Item = (&'a str, Option<impl AsRef<str> + Send>)> + Send + 'a,
+        arguments: Option<impl Iterator<Item = bstr::BString> + Send + 'a>,
         trace: bool,
-    ) -> Result<Box<dyn ExtendedBufRead<'_> + Unpin + '_>, Error>;
+    ) -> Result<Box<dyn ExtendedBufRead<'_> + Unpin + Send + '_>, Error>;
 }
 
-#[async_trait(?Send)]
+#[async_trait]
 impl<T: Transport> TransportV2Ext for T {
     async fn invoke<'a>(
         &mut self,
         command: &str,
-        capabilities: impl Iterator<Item = (&'a str, Option<impl AsRef<str>>)> + 'a,
-        arguments: Option<impl Iterator<Item = BString> + 'a>,
+        capabilities: impl Iterator<Item = (&'a str, Option<impl AsRef<str> + Send>)> + Send + 'a,
+        arguments: Option<impl Iterator<Item = BString> + Send + 'a>,
         trace: bool,
-    ) -> Result<Box<dyn ExtendedBufRead<'_> + Unpin + '_>, Error> {
+    ) -> Result<Box<dyn ExtendedBufRead<'_> + Unpin + Send + '_>, Error> {
         let mut writer = self.request(WriteMode::OneLfTerminatedLinePerWriteCall, MessageKind::Flush, trace)?;
         writer.write_all(format!("command={command}").as_bytes()).await?;
         for (name, value) in capabilities {
-            match value {
-                Some(value) => {
-                    writer
-                        .write_all(format!("{}={}", name, value.as_ref()).as_bytes())
-                        .await
-                }
+            let line = value.map(|value| format!("{}={}", name, value.as_ref()));
+            match &line {
+                Some(line) => writer.write_all(line.as_bytes()).await,
                 None => writer.write_all(name.as_bytes()).await,
             }?;
         }

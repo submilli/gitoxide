@@ -86,6 +86,29 @@ mod with_fetch {
         ) -> Result<(negotiate::Round, bool)>;
     }
 
+    /// Async counterpart to [`Negotiate`] so callers can offload local commit-graph and object-database work
+    /// onto a blocking executor without blocking an async runtime thread.
+    #[cfg(feature = "async-client")]
+    #[async_trait::async_trait]
+    pub trait AsyncNegotiate: Send {
+        /// Typically offloads [`negotiate::mark_complete_and_common_ref()`].
+        async fn mark_complete_and_common_ref(&mut self) -> Result<negotiate::Action>;
+        /// Typically offloads [`negotiate::add_wants()`].
+        /// Returns `Ok(true)` if wants were added, or `Ok(false)` if negotiation should stop.
+        async fn add_wants(
+            &mut self,
+            arguments: &mut fetch::Arguments,
+            remote_ref_target_known: &[bool],
+        ) -> Result<bool>;
+        /// Typically offloads [`negotiate::one_round()`].
+        async fn one_round(
+            &mut self,
+            state: &mut negotiate::one_round::State,
+            arguments: &mut fetch::Arguments,
+            previous_response: Option<&fetch::Response>,
+        ) -> Result<(negotiate::Round, bool)>;
+    }
+
     /// The outcome of [`fetch()`](crate::fetch()).
     #[derive(Debug, Clone)]
     pub struct Outcome {

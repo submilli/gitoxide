@@ -1,3 +1,5 @@
+#![allow(dead_code)] // Helpers shared across blocking and async HTTP backends.
+
 use gix_error::{OptionExt, Result, bail, message};
 
 #[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]

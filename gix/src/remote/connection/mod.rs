@@ -6,8 +6,14 @@ use gix_transport::client::blocking_io::Transport;
 use crate::{Remote, Result, types::RemoteDetached};
 
 /// A function that performs a given credential action, trying to obtain credentials for an operation that needs it.
+#[cfg(not(all(feature = "async-network-client", not(feature = "blocking-network-client"))))]
 pub type AuthenticateFn<'a> =
     Box<dyn FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + 'a>;
+
+/// A function that performs a given credential action, trying to obtain credentials for an operation that needs it.
+#[cfg(all(feature = "async-network-client", not(feature = "blocking-network-client")))]
+pub type AuthenticateFn<'a> =
+    Box<dyn FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + Send + 'a>;
 
 /// A type to represent an ongoing connection to a remote host, typically with the connection already established.
 ///
@@ -47,5 +53,10 @@ pub mod ref_map;
 pub mod fetch;
 
 ///
-#[cfg(feature = "blocking-network-client")]
+#[cfg(any(feature = "blocking-network-client", feature = "async-network-client"))]
 pub mod push;
+
+/// Native async remote operations backed by [`ThreadSafeRepository`](crate::ThreadSafeRepository)
+/// and its injectable [`BlockingExecutor`](crate::BlockingExecutor).
+#[cfg(all(feature = "async-network-client", not(feature = "blocking-network-client")))]
+pub mod async_remote;

@@ -5,7 +5,7 @@ name = "submilli-gix"
 repository = "https://github.com/submilli/gitoxide"
 description = "Submilli fork of gix (based on gitoxide 0.91.0)"
 license = "MIT OR Apache-2.0"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Sebastian Thiel <sebastian.thiel@icloud.com>"]
 edition = "2024"
 include = ["/src/**/*", "/LICENSE-*"]
@@ -264,6 +264,12 @@ async-network-client = [
     "dep:gix-transport",
     "attributes",
     "credentials",
+    "parallel",
+]
+## Stacks with `async-network-client` to enable native async HTTP/S transport via [`gix::protocol::transport::client::async_io::http`].
+async-http-transport = [
+    "async-network-client",
+    "gix-transport/http-client-async",
 ]
 ## Use this if your crate uses `async-std` as runtime, and enable basic runtime integration when connecting to remote servers via the `git://` protocol.
 async-network-client-async-std = [
@@ -481,8 +487,8 @@ gix-archive = { version = "^0.40.0", path = "../gix-archive", default-features =
 gix-blame = { version = "^0.21.0", path = "../gix-blame", optional = true }
 
 # For communication with remotes
-gix-protocol = { package = "submilli-gix-protocol", version = "=0.2.0", path = "../gix-protocol" }
-gix-transport = { package = "submilli-gix-transport", version = "=0.2.0", path = "../gix-transport", optional = true }
+gix-protocol = { package = "submilli-gix-protocol", version = "=0.3.0", path = "../gix-protocol" }
+gix-transport = { package = "submilli-gix-transport", version = "=0.3.0", path = "../gix-transport", optional = true }
 
 # Just to get the progress-tree feature
 prodash = { version = "31.0.1", optional = true, features = ["progress-tree"] }

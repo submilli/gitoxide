@@ -211,6 +211,24 @@ mod fetch_fn {
         Ok(())
     }
 
+    #[crate::bisync::only_async]
+    fn setup_remote_progress<'a, P>(
+        progress: &mut P,
+        reader: &mut Box<dyn ExtendedBufRead<'a> + Unpin + Send + 'a>,
+    ) where
+        P: NestedProgress,
+        P::SubProgress: 'static,
+    {
+        reader.set_progress_handler(Some(Box::new({
+            let mut remote_progress = progress.add_child("remote");
+            move |is_err: bool, data: &[u8]| {
+                gix_protocol::RemoteProgress::translate_to_progress(is_err, data, &mut remote_progress);
+                ControlFlow::Continue(())
+            }
+        }) as HandleProgress<'a>));
+    }
+
+    #[crate::bisync::only_sync]
     fn setup_remote_progress<'a, P>(progress: &mut P, reader: &mut Box<dyn ExtendedBufRead<'a> + Unpin + 'a>)
     where
         P: NestedProgress,

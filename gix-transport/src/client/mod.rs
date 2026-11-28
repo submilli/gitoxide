@@ -9,6 +9,10 @@ pub use traits::TransportWithoutIO;
 #[cfg(feature = "blocking-client")]
 pub mod blocking_io;
 
+#[cfg(any(feature = "http-client", feature = "http-client-async"))]
+#[doc(hidden)]
+pub mod http_redirect;
+
 ///
 pub mod capabilities;
 #[doc(inline)]

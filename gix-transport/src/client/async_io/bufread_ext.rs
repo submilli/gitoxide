@@ -16,15 +16,15 @@ use crate::{
 /// A function `f(is_error, text)` receiving progress or error information.
 /// As it is not a future itself, it must not block. If IO is performed within the function, be sure to spawn
 /// it onto an executor.
-pub type HandleProgress<'a> = Box<dyn FnMut(bool, &[u8]) -> ProgressAction + 'a>;
+pub type HandleProgress<'a> = Box<dyn FnMut(bool, &[u8]) -> ProgressAction + Send + 'a>;
 
 /// This trait exists to get a version of a `gix_packetline::Provider` without type parameters,
 /// but leave support for reading lines directly without forcing them through `String`.
 ///
 /// For the sake of usability, it also implements [`std::io::BufRead`] making it trivial to
 /// read pack files while keeping open the option to read individual lines with low overhead.
-#[async_trait(?Send)]
-pub trait ReadlineBufRead: AsyncBufRead {
+#[async_trait]
+pub trait ReadlineBufRead: AsyncBufRead + Send {
     /// Read a packet line into the internal buffer and return it.
     ///
     /// Returns `None` if the end of iteration is reached because of one of the following:
@@ -42,8 +42,8 @@ pub trait ReadlineBufRead: AsyncBufRead {
 }
 
 /// Provide even more access to the underlying packet reader.
-#[async_trait(?Send)]
-pub trait ExtendedBufRead<'a>: ReadlineBufRead {
+#[async_trait]
+pub trait ExtendedBufRead<'a>: ReadlineBufRead + Send {
     /// Set the handler to which progress will be delivered.
     ///
     /// Note that this is only possible if packet lines are sent in side band mode.
@@ -58,7 +58,7 @@ pub trait ExtendedBufRead<'a>: ReadlineBufRead {
     fn stopped_at(&self) -> Option<MessageKind>;
 }
 
-#[async_trait(?Send)]
+#[async_trait]
 impl<T: ReadlineBufRead + ?Sized + Unpin> ReadlineBufRead for Box<T> {
     async fn readline(&mut self) -> Option<io::Result<Result<PacketLineRef<'_>>>> {
         self.deref_mut().readline().await
@@ -68,7 +68,7 @@ impl<T: ReadlineBufRead + ?Sized + Unpin> ReadlineBufRead for Box<T> {
     }
 }
 
-#[async_trait(?Send)]
+#[async_trait]
 impl<'a, T: ExtendedBufRead<'a> + ?Sized + 'a + Unpin> ExtendedBufRead<'a> for Box<T> {
     fn set_progress_handler(&mut self, handle_progress: Option<HandleProgress<'a>>) {
         self.deref_mut().set_progress_handler(handle_progress);
@@ -87,8 +87,8 @@ impl<'a, T: ExtendedBufRead<'a> + ?Sized + 'a + Unpin> ExtendedBufRead<'a> for B
     }
 }
 
-#[async_trait(?Send)]
-impl<T: AsyncRead + Unpin> ReadlineBufRead for WithSidebands<'_, T, for<'b> fn(bool, &'b [u8]) -> ProgressAction> {
+#[async_trait]
+impl<T: AsyncRead + Unpin + Send> ReadlineBufRead for WithSidebands<'_, T, for<'b> fn(bool, &'b [u8]) -> ProgressAction> {
     async fn readline(&mut self) -> Option<io::Result<Result<PacketLineRef<'_>>>> {
         self.read_data_line().await
     }
@@ -97,8 +97,8 @@ impl<T: AsyncRead + Unpin> ReadlineBufRead for WithSidebands<'_, T, for<'b> fn(b
     }
 }
 
-#[async_trait(?Send)]
-impl<'a, T: AsyncRead + Unpin> ReadlineBufRead for WithSidebands<'a, T, HandleProgress<'a>> {
+#[async_trait]
+impl<'a, T: AsyncRead + Unpin + Send> ReadlineBufRead for WithSidebands<'a, T, HandleProgress<'a>> {
     async fn readline(&mut self) -> Option<io::Result<Result<PacketLineRef<'_>>>> {
         self.read_data_line().await
     }
@@ -107,8 +107,8 @@ impl<'a, T: AsyncRead + Unpin> ReadlineBufRead for WithSidebands<'a, T, HandlePr
     }
 }
 
-#[async_trait(?Send)]
-impl<'a, T: AsyncRead + Unpin> ExtendedBufRead<'a> for WithSidebands<'a, T, HandleProgress<'a>> {
+#[async_trait]
+impl<'a, T: AsyncRead + Unpin + Send> ExtendedBufRead<'a> for WithSidebands<'a, T, HandleProgress<'a>> {
     fn set_progress_handler(&mut self, handle_progress: Option<HandleProgress<'a>>) {
         self.set_progress_handler(handle_progress);
     }

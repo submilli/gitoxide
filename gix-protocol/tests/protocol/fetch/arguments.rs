@@ -116,7 +116,7 @@ mod impls {
         }
     }
 
-    #[async_trait(?Send)]
+    #[async_trait]
     impl<T: client::async_io::Transport + Send> client::async_io::Transport for Transport<T> {
         async fn handshake<'a>(
             &mut self,

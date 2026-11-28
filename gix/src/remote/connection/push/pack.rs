@@ -86,7 +86,7 @@ impl TreeCollector {
 
 /// Collect the deduplicated list of local object IDs needed by a remote that already holds
 /// `remote_tips`, to satisfy pushing `new_tips`.
-pub(super) fn collect_objects(
+pub(crate) fn collect_objects(
     repo: &crate::Repository,
     new_tips: &[ObjectId],
     remote_tips: &[ObjectId],
@@ -160,7 +160,7 @@ pub(super) fn collect_objects(
 }
 
 /// Encode `object_ids` into a Git packfile v2 written to `out`, returning pack statistics.
-pub(super) fn write_pack<W: Write>(
+pub(crate) fn write_pack<W: Write>(
     repo: &crate::Repository,
     object_ids: &[ObjectId],
     limits: Limits,

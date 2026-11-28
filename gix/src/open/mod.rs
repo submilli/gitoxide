@@ -122,6 +122,8 @@ pub struct Options {
     /// [`Self::clone_without_trust()`] retains it so the policy applies to subsequent related opens.
     /// Set it with [`Self::configure_related_repository()`].
     configure_related_repository: Option<Arc<ConfigureRelatedRepository>>,
+    /// Optional blocking executor used by async APIs to offload CPU- and disk-intensive work.
+    pub(crate) blocking_executor: crate::executor::BlockingPool,
 }
 
 mod options;

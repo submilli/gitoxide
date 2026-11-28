@@ -578,7 +578,11 @@ pub mod shallow;
 ///
 pub mod discover;
 
+///
 pub mod env;
+
+pub mod executor;
+pub use executor::{BlockingExecutor, BlockingExecutorError, BlockingPool};
 
 #[cfg(feature = "attributes")]
 fn is_dir_to_mode(is_dir: bool) -> gix_index::entry::Mode {

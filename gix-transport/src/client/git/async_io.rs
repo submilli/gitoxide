@@ -71,11 +71,11 @@ where
     }
 }
 
-#[async_trait(?Send)]
+#[async_trait]
 impl<R, W> client::async_io::Transport for Connection<R, W>
 where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
 {
     async fn handshake<'a>(
         &mut self,

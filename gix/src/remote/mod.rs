@@ -55,8 +55,11 @@ mod connection;
 #[cfg(any(feature = "async-network-client", feature = "blocking-network-client"))]
 pub use connection::{AuthenticateFn, Connection, ref_map};
 
-#[cfg(feature = "blocking-network-client")]
+#[cfg(any(feature = "blocking-network-client", feature = "async-network-client"))]
 pub use connection::push;
+
+#[cfg(all(feature = "async-network-client", not(feature = "blocking-network-client")))]
+pub use connection::async_remote::{AsyncConnection, AsyncFetchPrepare, AsyncPushPrepare, AsyncRemote};
 
 ///
 pub mod save;

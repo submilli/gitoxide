@@ -1,7 +1,7 @@
 //! Low-level primitives for the Git `git-receive-pack` push protocol.
 use bstr::{BStr, BString, ByteSlice};
 use gix_error::{Result, bail, corruption, validation};
-#[cfg(feature = "blocking-client")]
+#[cfg(any(feature = "blocking-client", feature = "async-client"))]
 use gix_error::{ResultExt, message, unsupported};
 
 /// Maximum payload length of a single Git pkt-line (`65520 - 4` length prefix bytes).
@@ -11,7 +11,7 @@ const MAX_PACKETLINE_DATA_LEN: usize = 65_516;
 const MAX_STATUS_LINES: usize = 100_000;
 
 /// Maximum bytes of remote sideband progress/error text retained in [`Response::remote_messages`].
-#[cfg(feature = "blocking-client")]
+#[cfg(any(feature = "blocking-client", feature = "async-client"))]
 const MAX_REMOTE_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// A single reference update command sent to `git-receive-pack`.
@@ -420,6 +420,214 @@ where
         }
     } else {
         while let Some(line) = reader.readline() {
+            if should_interrupt.load(Ordering::Relaxed) {
+                bail!(gix_error::cancelled("Push interrupted while reading remote status"));
+            }
+            let line = line
+                .or_raise(|| message("Failed to read receive-pack status stream"))?
+                .or_raise(|| message("Failed to decode receive-pack status line"))?;
+            if let Some(data) = line.as_slice() {
+                if raw_lines.len() >= MAX_STATUS_LINES {
+                    bail!(corruption("receive-pack report-status exceeded line limit"));
+                }
+                raw_lines.push(BString::from(data));
+            }
+        }
+    }
+
+    let remote_messages = remote_messages
+        .lock()
+        .map(|mut guard| std::mem::take(&mut *guard))
+        .unwrap_or_default();
+    let sideband_error = sideband_error.lock().ok().and_then(|mut guard| guard.take());
+
+    if raw_lines.is_empty()
+        && let Some(err_msg) = sideband_error
+    {
+        return Ok(Response {
+            unpack_ok: false,
+            unpack_message: Some(err_msg.clone()),
+            ref_statuses: Vec::new(),
+            remote_messages,
+            sideband_error: Some(err_msg),
+        });
+    }
+
+    let (unpack_ok, unpack_message, ref_statuses) = parse_report_status(raw_lines.iter().map(|line| line.as_bstr()))?;
+
+    Ok(Response {
+        unpack_ok,
+        unpack_message,
+        ref_statuses,
+        remote_messages,
+        sideband_error,
+    })
+}
+
+/// Asynchronously send ref-update `commands` and an optional packfile over `transport` to
+/// `git-receive-pack` and read the remote's `report-status` response without blocking.
+///
+/// `write_pack` is invoked only when at least one command updates or creates a reference
+/// (non-null [`Command::new`]).
+#[cfg(feature = "async-client")]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_pack_async<T, F>(
+    transport: &mut T,
+    handshake: &crate::Handshake,
+    commands: &[Command],
+    agent: Option<&str>,
+    trace: bool,
+    should_interrupt: &std::sync::atomic::AtomicBool,
+    write_pack: F,
+) -> Result<Response>
+where
+    T: gix_transport::client::async_io::Transport,
+    F: for<'w> FnOnce(
+            &'w mut (dyn futures_io::AsyncWrite + Unpin + Send),
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result> + Send + 'w>>
+        + Send,
+{
+    use futures_lite::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    use gix_transport::{
+        client::{MessageKind, WriteMode},
+        packetline::{
+            PacketLineRef,
+            async_io::{StreamingPeekableIter, encode},
+            read::ProgressAction,
+        },
+    };
+    use std::sync::{Arc, Mutex, atomic::Ordering};
+
+    if should_interrupt.load(Ordering::Relaxed) {
+        bail!(gix_error::cancelled("Push interrupted before sending pack"));
+    }
+    if commands.is_empty() {
+        return Ok(Response {
+            unpack_ok: true,
+            unpack_message: None,
+            ref_statuses: Vec::new(),
+            remote_messages: Vec::new(),
+            sideband_error: None,
+        });
+    }
+
+    let caps = Capabilities::negotiate(&handshake.capabilities);
+    if commands.iter().any(Command::is_delete) && !caps.delete_refs {
+        bail!(unsupported("Remote does not advertise the 'delete-refs' capability"));
+    }
+    let wire_caps = caps.format_wire(agent);
+    let command_lines = format_command_lines(commands, &wire_caps)?;
+    let needs_pack = commands.iter().any(|cmd| !cmd.new.is_null());
+
+    let request = transport
+        .request(WriteMode::Binary, MessageKind::Flush, trace)
+        .or_raise(|| message("Failed to open receive-pack request"))?;
+    let (mut writer, mut reader) = request.into_parts();
+
+    for line in &command_lines {
+        encode::data_to_write(line, &mut *writer)
+            .await
+            .or_raise(|| message("Failed to write receive-pack command line"))?;
+    }
+    encode::flush_to_write(&mut *writer)
+        .await
+        .or_raise(|| message("Failed to flush receive-pack command lines"))?;
+
+    if needs_pack {
+        write_pack(&mut *writer).await?;
+    }
+    writer
+        .flush()
+        .await
+        .or_raise(|| message("Failed to flush receive-pack request body"))?;
+    writer
+        .close()
+        .await
+        .or_raise(|| message("Failed to close receive-pack request body"))?;
+    // Drop the writer before reading so stateless HTTP transports execute the POST.
+    drop(writer);
+
+    if should_interrupt.load(Ordering::Relaxed) {
+        bail!(gix_error::cancelled("Push interrupted while awaiting remote response"));
+    }
+
+    if !caps.report_status {
+        let _ = reader
+            .fill_buf()
+            .await
+            .or_raise(|| message("Failed to read receive-pack response"))?;
+        return Ok(Response {
+            unpack_ok: true,
+            unpack_message: None,
+            ref_statuses: Vec::new(),
+            remote_messages: Vec::new(),
+            sideband_error: None,
+        });
+    }
+
+    let remote_messages: Arc<Mutex<Vec<BString>>> = Arc::new(Mutex::new(Vec::new()));
+    let sideband_error: Arc<Mutex<Option<BString>>> = Arc::new(Mutex::new(None));
+    let mut raw_lines: Vec<BString> = Vec::new();
+
+    if caps.use_sideband() {
+        let messages_sink = Arc::clone(&remote_messages);
+        let error_sink = Arc::clone(&sideband_error);
+        let mut retained_bytes = 0usize;
+        reader.set_progress_handler(Some(Box::new(move |is_err, text| {
+            if should_interrupt.load(Ordering::Relaxed) {
+                return ProgressAction::Break(());
+            }
+            let text = text.trim_end_with(|c| c == '\n' || c == '\r');
+            if text.is_empty() {
+                return ProgressAction::Continue(());
+            }
+            if is_err {
+                if let Ok(mut slot) = error_sink.lock()
+                    && slot.is_none()
+                {
+                    let capped = &text[..text.len().min(MAX_REMOTE_MESSAGE_BYTES)];
+                    *slot = Some(BString::from(capped));
+                }
+            } else if retained_bytes < MAX_REMOTE_MESSAGE_BYTES {
+                let remaining = MAX_REMOTE_MESSAGE_BYTES - retained_bytes;
+                let capped = &text[..text.len().min(remaining)];
+                retained_bytes += capped.len();
+                if let Ok(mut list) = messages_sink.lock() {
+                    list.push(BString::from(capped));
+                }
+            }
+            ProgressAction::Continue(())
+        })));
+
+        let mut status_lines = Box::new(StreamingPeekableIter::new(&mut reader, &[PacketLineRef::Flush], trace));
+        while let Some(line) = status_lines.read_line().await {
+            if should_interrupt.load(Ordering::Relaxed) {
+                bail!(gix_error::cancelled("Push interrupted while reading remote status"));
+            }
+            let line = line
+                .or_raise(|| message("Failed to read receive-pack status stream"))?
+                .or_raise(|| message("Failed to decode receive-pack status line"))?;
+            if let Some(data) = line.as_slice() {
+                if raw_lines.len() >= MAX_STATUS_LINES {
+                    bail!(corruption("receive-pack report-status exceeded line limit"));
+                }
+                raw_lines.push(BString::from(data));
+            }
+        }
+        if should_interrupt.load(Ordering::Relaxed) {
+            bail!(gix_error::cancelled("Push interrupted while reading remote status"));
+        }
+        // Drain any remaining sideband progress/flush packets cleanly within a small bound.
+        let mut drain_buf = vec![0u8; 4096];
+        for _ in 0..16 {
+            match reader.read(&mut drain_buf).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    } else {
+        while let Some(line) = reader.readline().await {
             if should_interrupt.load(Ordering::Relaxed) {
                 bail!(gix_error::cancelled("Push interrupted while reading remote status"));
             }

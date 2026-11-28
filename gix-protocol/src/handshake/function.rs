@@ -128,8 +128,11 @@ where
                     "Only V(0|1) auto-responds with refs"
                 );
                 Some(
-                    refs::from_v1_refs_received_as_part_of_handshake_and_capabilities(&mut refs, capabilities.iter())
-                        .await?,
+                    refs::from_v1_refs_received_as_part_of_handshake_and_capabilities(
+                        refs.as_mut(),
+                        capabilities.iter(),
+                    )
+                    .await?,
                 )
             }
             None => None,

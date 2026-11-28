@@ -269,7 +269,7 @@ impl futures_io::AsyncBufRead for Fixture<'_> {
 }
 
 #[cfg(all(feature = "async-client", not(feature = "blocking-client")))]
-#[async_trait::async_trait(?Send)]
+#[async_trait::async_trait]
 impl gix_transport::client::async_io::ReadlineBufRead for Fixture<'_> {
     async fn readline(&mut self) -> Option<std::io::Result<Result<gix_packetline::PacketLineRef<'_>>>> {
         use bstr::{BStr, ByteSlice};

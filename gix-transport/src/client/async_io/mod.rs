@@ -3,6 +3,10 @@
 mod bufread_ext;
 pub use bufread_ext::{ExtendedBufRead, HandleProgress, ReadlineBufRead};
 
+///
+#[cfg(feature = "http-client-async")]
+pub mod http;
+
 mod request;
 pub use request::RequestWriter;
 

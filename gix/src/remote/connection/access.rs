@@ -24,9 +24,26 @@ where
     /// Use the [`configured_credentials()`](Connection::configured_credentials()) method to obtain the implementation
     /// that would otherwise be used, which can be useful to proxy the default configuration and obtain information about the
     /// URLs to authenticate with.
+    #[cfg(not(all(feature = "async-network-client", not(feature = "blocking-network-client"))))]
     pub fn with_credentials<'b>(
         self,
         helper: impl FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + 'b,
+    ) -> Connection<'remote, 'b, 'repo, T> {
+        Connection {
+            remote: self.remote,
+            authenticate: Some(Box::new(helper)),
+            transport_options: self.transport_options,
+            transport: self.transport,
+            handshake: self.handshake,
+            trace: self.trace,
+        }
+    }
+
+    /// Set a custom credentials callback to provide credentials if the remotes require authentication.
+    #[cfg(all(feature = "async-network-client", not(feature = "blocking-network-client")))]
+    pub fn with_credentials<'b>(
+        self,
+        helper: impl FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + Send + 'b,
     ) -> Connection<'remote, 'b, 'repo, T> {
         Connection {
             remote: self.remote,
@@ -67,9 +84,20 @@ where
     T: Transport,
 {
     /// Like [`with_credentials()`](Self::with_credentials()), but without consuming the connection.
+    #[cfg(not(all(feature = "async-network-client", not(feature = "blocking-network-client"))))]
     pub fn set_credentials(
         &mut self,
         helper: impl FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + 'auth,
+    ) -> &mut Self {
+        self.authenticate = Some(Box::new(helper));
+        self
+    }
+
+    /// Like [`with_credentials()`](Self::with_credentials()), but without consuming the connection.
+    #[cfg(all(feature = "async-network-client", not(feature = "blocking-network-client")))]
+    pub fn set_credentials(
+        &mut self,
+        helper: impl FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + Send + 'auth,
     ) -> &mut Self {
         self.authenticate = Some(Box::new(helper));
         self
@@ -132,7 +160,7 @@ where
     }
 }
 
-fn configured_credentials_for_current_url(repo: crate::Repository) -> AuthenticateFn<'static> {
+pub(crate) fn configured_credentials_for_current_url(repo: crate::Repository) -> AuthenticateFn<'static> {
     let mut previous_cascade_and_prompt = None;
     Box::new(move |action| {
         if matches!(&action, gix_credentials::helper::Action::Get(_)) {

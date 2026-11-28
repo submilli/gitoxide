@@ -23,9 +23,16 @@ use gix_error::Result;
 /// A function that performs a given credential action, trying to obtain credentials for an operation that needs it.
 ///
 /// Useful for both `fetch` and `push`.
-#[cfg(feature = "handshake")]
+#[cfg(all(feature = "handshake", not(all(feature = "async-client", not(feature = "blocking-client")))))]
 pub type AuthenticateFn<'a> =
     Box<dyn FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + 'a>;
+
+/// A function that performs a given credential action, trying to obtain credentials for an operation that needs it.
+///
+/// Useful for both `fetch` and `push`.
+#[cfg(all(feature = "handshake", feature = "async-client", not(feature = "blocking-client")))]
+pub type AuthenticateFn<'a> =
+    Box<dyn FnMut(gix_credentials::helper::Action) -> Result<Option<gix_credentials::protocol::Outcome>> + Send + 'a>;
 
 /// A selector for V2 commands to invoke on the server for purpose of pre-invocation validation.
 #[derive(PartialEq, Eq, Debug, Hash, Ord, PartialOrd, Clone, Copy)]
@@ -65,6 +72,8 @@ pub use gix_transport as transport;
 pub mod fetch;
 #[cfg(any(feature = "blocking-client", feature = "async-client"))]
 pub use fetch::function::fetch;
+#[cfg(all(feature = "async-client", not(feature = "blocking-client")))]
+pub use fetch::function::{AsyncOptions as AsyncFetchOptions, fetch_async};
 
 ///
 pub mod push;

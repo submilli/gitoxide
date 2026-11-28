@@ -111,9 +111,9 @@ mod error {
             source: std::io::Error,
             command: OsString,
         },
-        #[cfg(feature = "http-client")]
+        #[cfg(any(feature = "http-client", feature = "http-client-async"))]
         Http(gix_error::Error),
-        #[cfg(not(feature = "http-client"))]
+        #[cfg(not(any(feature = "http-client", feature = "http-client-async")))]
         Http(std::convert::Infallible),
         SshInvocation(SshInvocationError),
         AmbiguousPath {

@@ -6,7 +6,7 @@ use gix_error::Result;
 use gix_error::{ResultExt, message};
 
 /// Parse refs from the given input line by line. Protocol V2 is required for this to succeed.
-pub async fn from_v2_refs(in_refs: &mut dyn ReadlineBufRead) -> Result<Vec<Ref>> {
+pub async fn from_v2_refs(in_refs: &mut (dyn ReadlineBufRead + Send)) -> Result<Vec<Ref>> {
     let mut out_refs = Vec::new();
     while let Some(line) = in_refs
         .readline()
@@ -32,7 +32,7 @@ pub async fn from_v2_refs(in_refs: &mut dyn ReadlineBufRead) -> Result<Vec<Ref>>
 /// part of the handshake. Both symbolic and peeled refs need to be combined to fit into the [`Ref`] type provided here.
 #[cfg(not(feature = "blocking-client"))]
 pub async fn from_v1_refs_received_as_part_of_handshake_and_capabilities<'a>(
-    in_refs: &mut dyn ReadlineBufRead,
+    in_refs: &mut (dyn ReadlineBufRead + Send),
     capabilities: impl Iterator<Item = gix_transport::client::capabilities::Capability<'a>>,
 ) -> Result<(Vec<Ref>, Vec<ShallowUpdate>)> {
     let mut out_refs = refs::shared::from_capabilities(capabilities)?;

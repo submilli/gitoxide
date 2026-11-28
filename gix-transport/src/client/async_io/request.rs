@@ -19,8 +19,8 @@ pin_project! {
     pub struct RequestWriter<'a> {
         on_into_read: MessageKind,
         #[pin]
-        writer: Writer<Box<dyn AsyncWrite + Unpin + 'a>>,
-        reader: Box<dyn ExtendedBufRead<'a> + Unpin + 'a>,
+        writer: Writer<Box<dyn AsyncWrite + Unpin + Send + 'a>>,
+        reader: Box<dyn ExtendedBufRead<'a> + Unpin + Send + 'a>,
         trace: bool,
     }
 }
@@ -44,14 +44,14 @@ impl<'a> RequestWriter<'a> {
     /// writes are finished, along with configuration for the `write_mode` and information about which message to write
     /// when this instance is converted [into a `reader`][RequestWriter::into_read()] to read the request's response.
     /// If `trace` is true, `gix_trace` will be used on every written message or data.
-    pub fn new_from_bufread<W: AsyncWrite + Unpin + 'a>(
+    pub fn new_from_bufread<W: AsyncWrite + Unpin + Send + 'a>(
         writer: W,
-        reader: Box<dyn ExtendedBufRead<'a> + Unpin + 'a>,
+        reader: Box<dyn ExtendedBufRead<'a> + Unpin + Send + 'a>,
         write_mode: WriteMode,
         on_into_read: MessageKind,
         trace: bool,
     ) -> Self {
-        let mut writer = Writer::new(Box::new(writer) as Box<dyn AsyncWrite + Unpin>);
+        let mut writer = Writer::new(Box::new(writer) as Box<dyn AsyncWrite + Unpin + Send>);
         match write_mode {
             WriteMode::Binary => writer.enable_binary_mode(),
             WriteMode::OneLfTerminatedLinePerWriteCall => writer.enable_text_mode(),
@@ -97,11 +97,13 @@ impl<'a> RequestWriter<'a> {
     /// Discard the ability to write and turn this instance into the reader for obtaining the other side's response.
     ///
     /// Doing so will also write the message type this instance was initialized with.
-    pub async fn into_read(mut self) -> std::io::Result<Box<dyn ExtendedBufRead<'a> + Unpin + 'a>> {
+    pub async fn into_read(mut self) -> std::io::Result<Box<dyn ExtendedBufRead<'a> + Unpin + Send + 'a>> {
         use futures_lite::AsyncWriteExt;
         self.write_message(self.on_into_read).await?;
         self.writer.inner_mut().flush().await?;
-        Ok(self.reader)
+        let reader = self.reader;
+        drop(self.writer);
+        Ok(reader)
     }
 
     /// Dissolve this instance into its write and read handles without any message-writing side-effect as in [`RequestWriter::into_read()`].
@@ -117,8 +119,8 @@ impl<'a> RequestWriter<'a> {
     pub fn into_parts(
         self,
     ) -> (
-        Box<dyn AsyncWrite + Unpin + 'a>,
-        Box<dyn ExtendedBufRead<'a> + Unpin + 'a>,
+        Box<dyn AsyncWrite + Unpin + Send + 'a>,
+        Box<dyn ExtendedBufRead<'a> + Unpin + Send + 'a>,
     ) {
         (self.writer.into_inner(), self.reader)
     }

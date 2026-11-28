@@ -27,6 +27,7 @@ impl Default for Options {
             use_repository_local_environment: true,
             retain_inferred_worktree_when_bare: false,
             current_dir: None,
+            blocking_executor: crate::executor::BlockingPool::inline(),
         }
     }
 }
@@ -58,6 +59,7 @@ impl Options {
             open_path_as_is: self.open_path_as_is,
             retain_inferred_worktree_when_bare: self.retain_inferred_worktree_when_bare,
             current_dir: self.current_dir.clone(),
+            blocking_executor: self.blocking_executor.clone(),
         }
     }
 
@@ -87,6 +89,16 @@ impl Options {
 
 /// Builder methods
 impl Options {
+    /// Configure an optional [`BlockingExecutor`](crate::executor::BlockingExecutor) for offloading
+    /// CPU- and disk-intensive work in async operations. Passing `None` runs blocking work inline.
+    pub fn blocking_executor(
+        mut self,
+        executor: impl Into<Option<Arc<dyn crate::executor::BlockingExecutor>>>,
+    ) -> Self {
+        self.blocking_executor = crate::executor::BlockingPool::from_option(executor.into());
+        self
+    }
+
     /// Configure opens of submodules and related worktrees initiated by this repository.
     ///
     /// The callback runs after path resolution and before loading the target's configuration and takes
@@ -375,6 +387,7 @@ impl Options {
                 system_config_path: None,
                 use_repository_local_environment: true,
                 current_dir: None,
+                blocking_executor: crate::executor::BlockingPool::inline(),
             },
             gix_sec::Trust::Reduced => Options {
                 object_store_slots: gix_odb::store::init::Slots::Given(32), // limit resource usage
@@ -393,6 +406,7 @@ impl Options {
                 system_config_path: None,
                 use_repository_local_environment: true,
                 current_dir: None,
+                blocking_executor: crate::executor::BlockingPool::inline(),
             },
         }
     }

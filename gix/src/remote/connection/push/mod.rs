@@ -1,21 +1,22 @@
-//! High-level blocking `git-receive-pack` push support on [`Connection`].
-use std::{
-    collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
-};
+//! High-level `git-receive-pack` push support (blocking and async).
+use std::{collections::HashMap, sync::atomic::AtomicBool};
+#[cfg(feature = "blocking-network-client")]
+use std::sync::atomic::Ordering;
 
-use gix_error::{ResultExt, bail, cancelled, message, validation};
+use gix_error::{ResultExt, bail, message, validation};
 use gix_hash::ObjectId;
+#[cfg(feature = "blocking-network-client")]
+use gix_error::cancelled;
+#[cfg(feature = "blocking-network-client")]
 use gix_transport::client::blocking_io::Transport;
+#[cfg(feature = "blocking-network-client")]
 use gix_utils::progress::Progress;
 
-use crate::{
-    Result,
-    bstr::BString,
-    remote::{Connection, connection::ConnectionDetached},
-};
+use crate::{Result, bstr::BString};
+#[cfg(feature = "blocking-network-client")]
+use crate::remote::{Connection, connection::ConnectionDetached};
 
-mod pack;
+pub(crate) mod pack;
 
 /// Resource limits enforced locally during push planning and pack generation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -111,9 +112,16 @@ pub struct Outcome {
 }
 
 /// Hook invoked after building the packfile and immediately before sending `POST /git-receive-pack`.
+#[cfg(feature = "blocking-network-client")]
 pub type BeforeSendFn<'a> = Box<dyn FnOnce(&PackSummary) -> Result + 'a>;
 
+/// Async-compatible `Send` hook invoked after building the packfile and immediately before sending
+/// `POST /git-receive-pack`.
+#[cfg(all(feature = "async-network-client", not(feature = "blocking-network-client")))]
+pub type BeforeSendFn<'a> = Box<dyn FnOnce(&PackSummary) -> Result + Send + 'a>;
+
 /// A prepared push holding the `git-receive-pack` handshake and planned reference updates.
+#[cfg(feature = "blocking-network-client")]
 pub struct Prepare<'auth, 'repo, 'hook, T>
 where
     T: Transport,
@@ -126,6 +134,7 @@ where
     before_send: Option<BeforeSendFn<'hook>>,
 }
 
+#[cfg(feature = "blocking-network-client")]
 impl<'auth, 'repo, T> Connection<'_, 'auth, 'repo, T>
 where
     T: Transport,
@@ -145,6 +154,7 @@ where
     }
 }
 
+#[cfg(feature = "blocking-network-client")]
 impl<'auth, T> ConnectionDetached<'auth, T>
 where
     T: Transport,
@@ -216,6 +226,7 @@ where
     }
 }
 
+#[cfg(feature = "blocking-network-client")]
 impl<'auth, 'repo, T> Prepare<'auth, 'repo, '_, T>
 where
     T: Transport,
@@ -330,7 +341,7 @@ where
     }
 }
 
-fn remote_ref_map(handshake: &gix_protocol::Handshake) -> HashMap<BString, ObjectId> {
+pub(crate) fn remote_ref_map(handshake: &gix_protocol::Handshake) -> HashMap<BString, ObjectId> {
     let mut map = HashMap::new();
     let Some(refs) = handshake.refs.as_deref() else {
         return map;
@@ -352,7 +363,7 @@ fn remote_ref_map(handshake: &gix_protocol::Handshake) -> HashMap<BString, Objec
     map
 }
 
-fn collect_remote_tips(handshake: &gix_protocol::Handshake) -> Vec<ObjectId> {
+pub(crate) fn collect_remote_tips(handshake: &gix_protocol::Handshake) -> Vec<ObjectId> {
     let mut tips = Vec::new();
     let Some(refs) = handshake.refs.as_deref() else {
         return tips;
@@ -373,7 +384,7 @@ fn collect_remote_tips(handshake: &gix_protocol::Handshake) -> Vec<ObjectId> {
     tips
 }
 
-fn resolve_updates(
+pub(crate) fn resolve_updates(
     repo: &crate::Repository,
     specs: &[gix_refspec::RefSpec],
     remote_refs: &HashMap<BString, ObjectId>,

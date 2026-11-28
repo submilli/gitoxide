@@ -5086,7 +5086,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-gix"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-std",
  "document-features",
@@ -5166,7 +5166,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-gix-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-std",
  "async-trait",
@@ -5200,7 +5200,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-gix-transport"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-std",
  "async-trait",

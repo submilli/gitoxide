@@ -265,7 +265,7 @@ pub mod async_recv {
         ///
         /// This is `Some` only when protocol v1 is used. The [`AsyncRead`] must be exhausted by
         /// the caller.
-        pub refs: Option<Box<dyn ReadlineBufRead + Unpin + 'a>>,
+        pub refs: Option<Box<dyn ReadlineBufRead + Unpin + Send + 'a>>,
         /// The [`Protocol`] the remote advertised.
         pub protocol: Protocol,
     }
@@ -275,7 +275,7 @@ pub mod async_recv {
         ///
         /// If [`Protocol::V1`] was requested, or the remote decided to downgrade, the remote refs
         /// advertisement will also be included in the [`Handshake`].
-        pub async fn from_lines_with_version_detection<T: AsyncRead + Unpin>(
+        pub async fn from_lines_with_version_detection<T: AsyncRead + Unpin + Send>(
             rd: &mut StreamingPeekableIter<T>,
         ) -> Result<Handshake<'_>, client::Error> {
             // NOTE that this is vitally important - it is turned on and stays on for all following requests so

@@ -16,6 +16,11 @@ use gix_transport::client::{
 
 use crate::{Command, fetch::Arguments};
 
+#[crate::bisync::only_async]
+type SendReader<'a> = Box<dyn ExtendedBufRead<'a> + Unpin + Send + 'a>;
+#[crate::bisync::only_sync]
+type SendReader<'a> = Box<dyn ExtendedBufRead<'a> + Unpin + 'a>;
+
 impl Arguments {
     /// Send fetch arguments to the server, and indicate this is the end of negotiations only if `add_done_argument` is present.
     #[crate::bisync::bisync]
@@ -23,7 +28,7 @@ impl Arguments {
         &mut self,
         transport: &'a mut T,
         add_done_argument: bool,
-    ) -> Result<Box<dyn ExtendedBufRead<'a> + Unpin + 'a>, client::Error> {
+    ) -> Result<SendReader<'a>, client::Error> {
         if self.haves.is_empty() {
             assert!(add_done_argument, "If there are no haves, is_done must be true.");
         }

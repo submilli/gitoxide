@@ -83,11 +83,11 @@ mod with_transport {
         fn drop(&mut self) {
             #[cfg(all(feature = "async-client", not(feature = "blocking-client")))]
             {
-                // TODO: this should be an async drop once the feature is available.
-                //       Right now we block the executor by forcing this communication, but that only
-                //       happens if the user didn't actually try to receive a pack, which consumes the
-                //       connection in an async context.
-                crate::futures_lite::future::block_on(self.indicate_end_of_interaction()).ok();
+                // Stateless transports (such as HTTP) never need a trailing flush packet,
+                // so avoid entering `block_on` when dropping them on an async executor.
+                if !self.flush_packet_sent && self.inner.connection_persists_across_multiple_requests() {
+                    crate::futures_lite::future::block_on(self.indicate_end_of_interaction()).ok();
+                }
             }
             #[cfg(feature = "blocking-client")]
             {

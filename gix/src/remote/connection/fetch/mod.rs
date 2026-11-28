@@ -163,6 +163,7 @@ where
     }
 }
 
+#[allow(dead_code)]
 impl<T> PrepareDetached<'_, T>
 where
     T: Transport,
@@ -173,7 +174,7 @@ where
     }
 }
 
-mod config;
+pub(crate) mod config;
 mod receive_pack;
 ///
 #[path = "update_refs/mod.rs"]
@@ -240,6 +241,7 @@ where
 }
 
 /// Builder
+#[allow(dead_code)]
 impl<T> PrepareDetached<'_, T>
 where
     T: Transport,
