@@ -55,6 +55,9 @@ mod connection;
 #[cfg(any(feature = "async-network-client", feature = "blocking-network-client"))]
 pub use connection::{AuthenticateFn, Connection, ref_map};
 
+#[cfg(feature = "blocking-network-client")]
+pub use connection::push;
+
 ///
 pub mod save;
 
