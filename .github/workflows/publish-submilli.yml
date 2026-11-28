@@ -1,0 +1,88 @@
+# Publishes the Submilli-forked gitoxide crates (`submilli-gix-transport`,
+# `submilli-gix-protocol`, `submilli-gix`) to crates.io in dependency order
+# when a `submilli-v*` tag is pushed or dispatched manually from `submilli`.
+#
+# Needs the CARGO_REGISTRY_TOKEN repository secret (crates.io API token with
+# publish-new + publish-update scopes).
+name: Publish Submilli crates
+
+on:
+  push:
+    tags: ["submilli-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-submilli-crates
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify ref and check which crates need publishing
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "branch" ] && [ "${GITHUB_REF_NAME}" != "submilli" ]; then
+            echo "::error::manual releases must run from the submilli branch or a submilli-v* tag, not ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+          agent='submilli-gitoxide-ci (https://github.com/submilli/gitoxide)'
+          expected=""
+          crates=""
+          for crate in submilli-gix-transport submilli-gix-protocol submilli-gix; do
+            version=$(cargo metadata --format-version 1 --no-deps --locked \
+              | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .version')
+            if [ -z "$version" ]; then
+              echo "::error::crate $crate not found in workspace"
+              exit 1
+            fi
+            if [ -z "$expected" ]; then
+              expected="$version"
+            elif [ "$version" != "$expected" ]; then
+              echo "::error::version mismatch: $crate is $version, expected $expected"
+              exit 1
+            fi
+            status=$(curl -s -o /dev/null -w '%{http_code}' -A "$agent" \
+              "https://crates.io/api/v1/crates/$crate/$version")
+            echo "$crate $version: crates.io answered $status"
+            case "$status" in
+              200) ;;
+              404) crates="$crates -p $crate" ;;
+              *) echo "::error::crates.io answered $status for $crate $version"; exit 1 ;;
+            esac
+          done
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "submilli-v${expected}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match crate version submilli-v${expected}"
+            exit 1
+          fi
+
+          features=""
+          case "$crates" in
+            *"submilli-gix-protocol"*) features="--features sha1" ;;
+          esac
+
+          echo "packages=$crates" >> "$GITHUB_OUTPUT"
+          echo "features=$features" >> "$GITHUB_OUTPUT"
+
+      - name: Dry-run package verification
+        if: steps.version.outputs.packages != ''
+        run: cargo publish --dry-run --locked ${{ steps.version.outputs.packages }} ${{ steps.version.outputs.features }}
+
+      - name: Publish to crates.io
+        if: steps.version.outputs.packages != ''
+        run: cargo publish --locked ${{ steps.version.outputs.packages }} ${{ steps.version.outputs.features }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
